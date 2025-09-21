@@ -17,6 +17,10 @@ from nltk.tokenize import sent_tokenize
 import time
 import traceback
 import uvicorn
+import gradio as gr
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+from fastapi.responses import HTMLResponse
 
 # Download NLTK data for sentence tokenization
 nltk.download('punkt')
@@ -25,13 +29,11 @@ nltk.download('punkt')
 with open('sources.json', 'r') as f:
     sources = json.load(f)
 
-
 # Pydantic models for request/response
 class AskRequest(BaseModel):
     q: str
     k: int = 5
     mode: str = "answer"  # "answer" or "search"
-
 
 class Context(BaseModel):
     text: str
@@ -45,16 +47,25 @@ class Context(BaseModel):
     cosine_score: float
     exact_matches: int
 
-
 class AskResponse(BaseModel):
     answer: Optional[str] = None
     contexts: List[Context]
     reranker_used: bool = True
 
-
 app = FastAPI(title="Industrial Safety Retrieval API",
               description="API for retrieving industrial safety information from PDF documents")
 
+# Add CORS middleware
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Mount static files for Gradio
+app.mount("/static", StaticFiles(directory="static"), name="static")
 
 class IndustrialSafetyRetrievalSystem:
     def __init__(self):
@@ -616,7 +627,6 @@ class IndustrialSafetyRetrievalSystem:
 # Global system instance
 safety_system = None
 
-
 @app.on_event("startup")
 async def startup_event():
     """Initialize the system on startup"""
@@ -626,7 +636,6 @@ async def startup_event():
     print("Processing documents...")
     safety_system.process_documents()
     print("System ready!")
-
 
 @app.post("/ask", response_model=AskResponse)
 async def ask_question(request: AskRequest):
@@ -683,7 +692,6 @@ async def ask_question(request: AskRequest):
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error processing request: {str(e)}")
 
-
 @app.get("/health")
 async def health_check():
     """Health check endpoint"""
@@ -696,7 +704,6 @@ async def health_check():
         "documents_processed": len(safety_system.chunk_id_mapping) if safety_system else 0,
         "faiss_index_size": safety_system.faiss_index.ntotal if hasattr(safety_system, 'faiss_index') else 0
     }
-
 
 @app.get("/")
 async def root():
@@ -715,6 +722,133 @@ async def root():
         }
     }
 
+# Gradio Interface
+def create_gradio_interface():
+    """Create Gradio interface for the safety retrieval system"""
+    
+    def gradio_ask_question(question, num_results=5, mode="answer"):
+        """Wrapper function for Gradio interface"""
+        if safety_system is None:
+            return "System not initialized yet. Please wait...", []
+        
+        try:
+            response = safety_system.search(question, num_results)
+            
+            if mode == "answer":
+                answer = safety_system.answer_question(question, num_results)
+                contexts = [
+                    {
+                        "text": result['chunk_text'],
+                        "score": result['hybrid_score'],
+                        "title": result['title'],
+                        "url": result['url'],
+                        "confidence": f"{result['hybrid_score']:.3f}"
+                    }
+                    for result in response
+                ]
+                return answer, contexts
+            else:
+                contexts = [
+                    {
+                        "text": result['chunk_text'],
+                        "score": result['hybrid_score'],
+                        "title": result['title'],
+                        "url": result['url'],
+                        "confidence": f"{result['hybrid_score']:.3f}"
+                    }
+                    for result in response
+                ]
+                return "Search results:", contexts
+                
+        except Exception as e:
+            return f"Error: {str(e)}", []
+    
+    # Create Gradio interface
+    with gr.Blocks(title="Industrial Safety Q&A", theme=gr.themes.Soft()) as demo:
+        gr.Markdown("# 🛡️ Industrial Safety Document Q&A")
+        gr.Markdown("Ask questions about industrial safety standards and procedures")
+        
+        with gr.Row():
+            with gr.Column(scale=2):
+                question = gr.Textbox(
+                    label="Question",
+                    placeholder="e.g., What are the electrical safety requirements?",
+                    lines=2
+                )
+                
+                with gr.Row():
+                    num_results = gr.Slider(
+                        minimum=1,
+                        maximum=10,
+                        value=5,
+                        step=1,
+                        label="Number of results"
+                    )
+                    mode = gr.Radio(
+                        choices=["answer", "search"],
+                        value="answer",
+                        label="Response Mode"
+                    )
+                
+                submit_btn = gr.Button("Ask Question", variant="primary")
+            
+            with gr.Column(scale=3):
+                answer_output = gr.Textbox(
+                    label="Answer",
+                    lines=6,
+                    interactive=False
+                )
+                
+                contexts_output = gr.JSON(
+                    label="Supporting Contexts",
+                    interactive=False
+                )
+        
+        # Examples
+        gr.Examples(
+            examples=[
+                ["What are the electrical safety requirements in industrial settings?", 5, "answer"],
+                ["How should lockout tagout procedures be implemented?", 3, "answer"],
+                ["What PPE is required for chemical handling?", 4, "search"],
+                ["What are the emergency procedures for fire incidents?", 5, "answer"]
+            ],
+            inputs=[question, num_results, mode]
+        )
+        
+        # Event handling
+        submit_btn.click(
+            fn=gradio_ask_question,
+            inputs=[question, num_results, mode],
+            outputs=[answer_output, contexts_output]
+        )
+        
+        question.submit(
+            fn=gradio_ask_question,
+            inputs=[question, num_results, mode],
+            outputs=[answer_output, contexts_output]
+        )
+    
+    return demo
+
+# Create Gradio app
+gradio_app = create_gradio_interface()
+
+# Mount Gradio interface
+app = gr.mount_gradio_app(app, gradio_app, path="/gradio")
+
+@app.get("/gradio_redirect")
+async def gradio_redirect():
+    """Redirect to Gradio interface"""
+    return HTMLResponse("""
+    <html>
+        <head>
+            <meta http-equiv="refresh" content="0; url='/gradio'" />
+        </head>
+        <body>
+            <p>Redirecting to <a href="/gradio">Gradio Interface</a></p>
+        </body>
+    </html>
+    """)
 
 if __name__ == "__main__":
     uvicorn.run(app, host="0.0.0.0", port=8000)
