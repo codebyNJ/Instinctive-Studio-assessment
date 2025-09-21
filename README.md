@@ -37,8 +37,8 @@ A Retrieval-Augmented Generation (RAG) system for industrial safety documentatio
    uvicorn app:app --reload --host 0.0.0.0 --port 8000
    ```
 
-2. **Access the API documentation**:
-   - Open `http://localhost:8000/docs` in your browser for interactive API documentation
+2. **Access the API**
+You can test the API at: [https://codenj-instinctive-studio-assessment.hf.space](https://codenj-instinctive-studio-assessment.hf.space)
 
 ## API Endpoints
 
